@@ -22,11 +22,16 @@ const browser=await chromium.launch({channel:'msedge',headless:true});
 try{
   const page=await browser.newPage();
   const requests=[],errors=[];
+  let transient=0;
   page.on('pageerror',e=>errors.push(e.message));
   await page.route('**/*',async route=>{
     const url=new URL(route.request().url());
     if(url.pathname==='/c/example')return route.fulfill({contentType:'text/html',body:'<main></main>'});
     requests.push(url.pathname);
+    if(url.pathname.endsWith('media_slow.pdf')){
+      if(++transient<=2)return route.fulfill({status:404,body:'pending'});
+      return route.fulfill({body:pdf.stdout,contentType:'application/pdf'});
+    }
     if(url.pathname.endsWith('media_test.pdf'))return route.fulfill({body:pdf.stdout,contentType:'application/pdf'});
     await route.abort();
   });
@@ -108,6 +113,79 @@ try{
     document.querySelector('agy-appshot-sent').nextElementSibling.ariaLabel.includes('bbb'));
   assert.equal(requests.length,2); // visible PDF and click for original
   console.log('PASS sent thumbnail, original size, text, native PDF, inline history, unrelated files, malformed data and external URL exclusion');
+  // The host can swap only its React props, without any mutation to the
+  // document chip. Simulate a resolver that stays unavailable past 750 ms.
+  await page.evaluate(()=>{
+    const doc=t.late=t.chip('1'.repeat(32),'file');
+    const f=doc.__reactFiber$fixture.return;
+    const pending={...f.memoizedProps,resolveUrl:()=>null};
+    t.allowLate=()=>{f.alternate={memoizedProps:f.ready}};
+    f.ready=f.memoizedProps;
+    f.memoizedProps=pending;
+    const empty=t.empty=t.chip('2'.repeat(32),'file');
+    const p=empty.__reactFiber$fixture.return.memoizedProps;
+    delete p.mediaItem.uri;
+    const slow=t.slow=t.chip('3'.repeat(32),'file');
+    const s=slow.__reactFiber$fixture.return.memoizedProps;
+    const path=s.resolveUrl().replace('media_test','media_slow');
+    s.resolveUrl=()=>path;
+    const abandoned=t.chip('4'.repeat(32),'file');
+    abandoned.__reactFiber$fixture.return.memoizedProps.resolveUrl=()=>null;
+    t.abandoned=abandoned;
+  });
+  await page.waitForTimeout(1150);
+  assert.equal(await page.evaluate(()=>getComputedStyle(t.late).display==='none'),false);
+  await page.evaluate(()=>{
+    t.allowLate();
+    t.empty.__reactFiber$fixture.return.memoizedProps.mediaItem.uri='ready';
+    t.abandoned.remove();
+    t.abandoned.__reactFiber$fixture.return.memoizedProps.resolveUrl=()=>'/static/artifacts/12345678-1234-1234-1234-123456789012/.user_uploaded/media_abandoned.pdf';
+  });
+  await page.waitForFunction(()=>[t.late,t.empty,t.slow].every(node=>
+    getComputedStyle(node).display==='none'&&node.previousElementSibling?.localName==='agy-appshot-sent'
+  ),null,{timeout:5200});
+  assert.equal(transient,3);
+  assert.equal(requests.length,7);
+  await page.evaluate(()=>{t.late.previousElementSibling.remove()});
+  await page.waitForFunction(()=>t.late.previousElementSibling?.localName==='agy-appshot-sent');
+  assert.equal(requests.length,7);
+  console.log('PASS delayed metadata, stale and alternate props, two unavailable reads, detached row and remounted card');
+  // Clear the draft one frame before mounting a sent message with no
+  // readable artifact. Its own thumbnail can still be shown immediately.
+  await page.evaluate(async()=>{
+    t.newChat();
+    await new Promise(resolve=>setTimeout(resolve,20));
+    t.ref.attachFiles=async files=>{
+      for(const file of files){
+        const item={description:file.name,mimeType:file.type,payload:{case:'inlineData',value:new Uint8Array(await file.arrayBuffer())}};
+        t.ref.items.push(item);
+        const node=t.anchor=document.createElement('span');
+        node.dataset.testid='input-attachment';
+        const del=document.createElement('button');del.dataset.testid='input-attachment-remove';del.ariaLabel=file.name;
+        node.append(del);t.e.before(node);
+      }
+    };
+    const id='5'.repeat(32);
+    if(!t.api.begin(id)||!await t.api.prepare(id)||!await t.api.attach({id,app:'msedge',pdf:t.base64}))throw Error('draft not attached');
+  });
+  await page.locator('agy-appshot img.screen').evaluate(img=>img.decode());
+  await page.evaluate(()=>{t.ref.items.length=0;t.anchor.remove()});
+  await page.waitForFunction(()=>!document.querySelector('agy-appshot'));
+  await page.evaluate(()=>{
+    const doc=t.fast=t.chip('5'.repeat(32),'file');
+    delete doc.__reactFiber$fixture.return.memoizedProps.mediaItem.uri;
+  });
+  await page.waitForFunction(()=>t.fast.previousElementSibling?.localName==='agy-appshot-sent',null,{timeout:1000});
+  assert.equal(await page.locator('agy-appshot-sent canvas').evaluate(c=>c.width),440);
+  assert.equal(requests.length,7);
+  await page.locator('agy-appshot-sent button').click();
+  await page.waitForTimeout(260);
+  await page.evaluate(()=>{t.fast.__reactFiber$fixture.return.memoizedProps.mediaItem.uri='ready'});
+  await preview.locator('button.text').click();
+  assert.equal(await preview.locator('pre').innerText(),'AG-OFFSCREEN');
+  await preview.locator('.close').click();
+  assert.equal(requests.length,8);
+  console.log('PASS immediate draft thumbnail reuse before file availability, then full preview from the sent file');
   const values=await page.evaluate(async()=>{
     const {api}=t,id='f'.repeat(32);
     const attempt=async(ms)=>{

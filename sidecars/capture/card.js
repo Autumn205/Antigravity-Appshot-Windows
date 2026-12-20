@@ -1,7 +1,7 @@
 (() => {
   'use strict';
   const key = Symbol.for('agy.appshot.ctrl.v1');
-  const version = '1.5.1';
+  const version = '1.5.2';
   if (window[key]?.version === version) return window[key].usable();
   window[key]?.dispose?.();
   const selector = '[data-testid="agent-input-box"]';
@@ -241,46 +241,92 @@
   // that artifact through its own chip, without storing a second copy on disk.
   const chipSelector='[data-testid="user-message-document-chip"]';
   const sent=new Map();
+  // React may clear the draft before mounting the sent chip. Bridge only
+  // that transition with a small canvas, never another PDF or text copy.
+  const handoff=new Map();
+  function draftThumb(id){
+    const shot=records.get(id);
+    if(!shot?.pdf)return;
+    const img=cards.get(id)?.node.shadowRoot.querySelector('img.screen');
+    if(!img?.naturalWidth||!img.naturalHeight)return;
+    try{
+      const k=Math.min(1,440/img.naturalWidth,300/img.naturalHeight);
+      const canvas=document.createElement('canvas');
+      canvas.width=Math.max(1,Math.round(img.naturalWidth*k));
+      canvas.height=Math.max(1,Math.round(img.naturalHeight*k));
+      canvas.getContext('2d').drawImage(img,0,0,canvas.width,canvas.height);
+      return {canvas,app:shot.app,icon:shot.icon};
+    }catch{}
+  }
+  function releaseThumb(id){
+    clearTimeout(handoff.get(id)?.expiry);
+    handoff.delete(id);
+  }
+  function keepThumb(id){
+    const thumb=draftThumb(id);
+    if(!thumb)return;
+    releaseThumb(id);
+    if(handoff.size>=6)releaseThumb(handoff.keys().next().value);
+    thumb.expiry=setTimeout(()=>releaseThumb(id),15000);
+    handoff.set(id,thumb);
+  }
   let sentRoot,loading=0,opening=0;
   const near=new IntersectionObserver(entries=>{
     for(const entry of entries){
       const row=sent.get(entry.target);
-      if(row)row.near=entry.isIntersecting;
+      if(!row)continue;
+      if(!row.near&&entry.isIntersecting&&!row.invalid)row.due=0;
+      row.near=entry.isIntersecting;
     }
     pump();
   },{rootMargin:'300px'});
-  function chipInfo(chip){
+  function chipId(chip){
     if(!chip.closest('[data-testid="user-message-media-scroll"]'))return;
+    return /AS-([a-f0-9]{32})-D-/i.exec(chip.ariaLabel||'')?.[1];
+  }
+  function chipInfo(chip){
+    const id=chipId(chip);
+    if(!id)return;
+    // The host reuses the same DOM node as it replaces optimistic media
+    // with a local file. Its current and alternate props can differ.
+    const info={id};
     let f=chip[Object.keys(chip).find(k=>k.startsWith('__reactFiber$'))];
     for(let i=0;f&&i<6;i++,f=f.return){
       for(const p of [f.memoizedProps,f.alternate?.memoizedProps]){
         const m=p?.mediaItem;
         if(m?.mimeType!=='application/pdf')continue;
-        const match=/^AS-([0-9a-f]{32})-D-[\p{L}\p{N}._-]{1,40}\.pdf$/iu.exec(m.description||'');
-        if(!match||!chip.ariaLabel?.includes('AS-'+match[1]+'-D-'))continue;
-        if(inline(m)?.length||m.uri&&p.resolveUrl)return {id:match[1],m,resolve:p.resolveUrl};
+        const match=/^AS-([0-9a-f]{32})-D-[\p{L}\p{N}._ -]{1,40}\.pdf$/iu.exec(m.description||'');
+        if(match?.[1]!==id)continue;
+        info.matched=true;
+        const bytes=inline(m);
+        if(bytes instanceof Uint8Array&&bytes.length)return {...info,bytes};
+        if(info.url||!m.uri||typeof p.resolveUrl!=='function')continue;
+        try{
+          const href=p.resolveUrl(m.uri);
+          if(typeof href!=='string')continue;
+          const url=new URL(href,location.href);
+          if(url.origin===location.origin&&!url.username&&!url.password&&
+            /^\/static\/artifacts\/[a-f0-9-]{36}\/\.user_uploaded\/media_[a-z0-9_-]+\.pdf$/i.test(url.pathname))info.url=url;
+        }catch{/* The resolver can become usable on a later render. */}
       }
     }
+    return info;
   }
   function currentRow(r){
-    return !disposed&&r.chip.isConnected&&sent.get(r.chip)===r&&chipInfo(r.chip)?.id===r.id;
+    return !disposed&&r.chip.isConnected&&sent.get(r.chip)===r&&chipId(r.chip)===r.id;
   }
-  async function readSent(r) {
-    const info=chipInfo(r.chip);
+  async function readSent(r,info=chipInfo(r.chip)) {
     if(!info||info.id!==r.id)return;
-    const {m,resolve}=info;
-    let bytes=inline(m);
+    let {bytes,url}=info;
     if(!bytes?.length){
-      const href=resolve(m.uri);
-      if(typeof href!=='string')return;
-      const url=new URL(href,location.href);
-      if(url.origin!==location.origin||url.username||url.password||
-          !/^\/static\/artifacts\/[a-f0-9-]{36}\/\.user_uploaded\/media_[a-z0-9_-]+\.pdf$/i.test(url.pathname))return;
+      if(!url)return;
       const response=await fetch(url,{redirect:'error',mode:'same-origin',cache:'no-store',
         signal:AbortSignal.any([r.abort.signal,AbortSignal.timeout(4000)])});
       const size=Number(response.headers.get('content-length'));
-      if(!response.ok||size>10*1024*1024||!/^application\/(pdf|octet-stream)\b/i.test(response.headers.get('content-type')||''))return;
+      if(!response.ok||response.status===204||(size===0&&response.headers.has('content-length')))throw Error('pending');
+      if(size>10*1024*1024||!/^application\/(pdf|octet-stream)\b/i.test(response.headers.get('content-type')||''))return;
       bytes=new Uint8Array(await response.arrayBuffer());
+      if(!bytes.length)throw Error('pending');
     }
     if(!currentRow(r)||bytes[0]!==37||bytes[1]!==80||bytes[2]!==68||bytes[3]!==70)return;
     return documentPreview(bytes,null,true);
@@ -292,9 +338,17 @@
   }
   async function viewSent(r){
     if(!currentRow(r)||inDialog())return;
-    const job=++opening;
+    const job=++opening,started=performance.now();
     try{
-      const shot=await readSent(r);
+      // A transferred draft thumbnail may be clickable before the original
+      // file is ready. Give the host a moment to finish the handoff.
+      let shot;
+      for(const delay of [0,180,450,800]){
+        if(delay)await sleep(delay);
+        if(job!==opening||!currentRow(r)||inDialog()||document.hidden)return;
+        shot=await readSent(r).catch(()=>null);
+        if(shot||performance.now()-started>1400)break;
+      }
       if(!shot)throw Error('preview');
       if(job===opening&&currentRow(r)&&!inDialog())showPreview('sent-'+r.id,null,{shot,chip:r.chip,valid:()=>currentRow(r)});
     }catch{
@@ -323,8 +377,16 @@
     open.append(label);root.append(style,open);
     return host;
   }
-  async function paintSent(r){
-    const shot=await readSent(r);
+  function placeSent(r,canvas,shot){
+    if(!currentRow(r))return;
+    r.url=null;r.inline=null;
+    r.card=sentCard(r,canvas,appName(shot.app),shot.icon);
+    near.unobserve(r.chip);
+    r.chip.before(r.card);r.chip.dataset.appshotDocument='';
+    releaseThumb(r.id);
+  }
+  async function paintSent(r,info){
+    const shot=await readSent(r,info);
     if(!shot?.blob||!currentRow(r))return;
     const k=Math.min(1,520/shot.width,520/shot.height);
     const bitmap=await createImageBitmap(shot.blob,{resizeWidth:Math.max(1,Math.round(shot.width*k)),
@@ -334,23 +396,47 @@
       const canvas=document.createElement('canvas');
       canvas.width=bitmap.width;canvas.height=bitmap.height;canvas.setAttribute('aria-hidden','true');
       canvas.getContext('2d').drawImage(bitmap,0,0);
-      r.card=sentCard(r,canvas,appName(shot.app),shot.icon);
-      near.unobserve(r.chip);
-      r.chip.before(r.card);r.chip.dataset.appshotDocument='';
+      placeSent(r,canvas,shot);
     }finally{bitmap.close()}
+  }
+  // The original two attempts could both occur before the upload was
+  // resolved. Recheck only visible unresolved chips on the existing idle
+  // tick, and back off actual requests independently from metadata checks.
+  const delays=[180,650,1600,3500,8000,16000,30000,60000];
+  function defer(r){
+    const delay=delays[Math.min(r.tries++,delays.length-1)];
+    r.due=performance.now()+delay;
+    if(delay<1500)r.retry=setTimeout(()=>{r.retry=0;pump()},delay+5);
   }
   function pump(){
     if(disposed||loading>=2)return;
     for(const r of sent.values()){
-      if(!r.near||r.tried||!r.chip.isConnected)continue;
-      r.tried=true;loading++;
-      // Retain only the small canvas. If decoding fails, the PDF stays usable.
-      paintSent(r).catch(()=>{}).finally(()=>{
-        // Optimistic message chips can precede their local upload by a frame.
-        if(!r.card&&currentRow(r)&&!r.retried){
-          r.retried=true;
-          r.retry=setTimeout(()=>{if(currentRow(r)){r.tried=false;pump()}},750);
-        }
+      if(!r.near||r.card||r.running||r.retry||!currentRow(r))continue;
+      const info=chipInfo(r.chip);
+      if(info?.matched){
+        const thumb=handoff.get(r.id)||draftThumb(r.id);
+        if(thumb){placeSent(r,thumb.canvas,thumb);continue}
+      }
+      const source=info?.bytes||info?.url?.pathname;
+      if(!source){
+        if(r.tries<2)defer(r);
+        continue;
+      }
+      const sameSource=typeof source==='string'?r.url===source:r.inline?.deref()===source;
+      if(sameSource&&(r.invalid||performance.now()<r.due))continue;
+      if(!sameSource){
+        r.url=typeof source==='string'?source:null;
+        r.inline=info.bytes?new WeakRef(info.bytes):null;
+        r.tries=0;r.invalid=false;
+      }
+      r.running=true;loading++;
+      paintSent(r,info).then(()=>{
+        // A malformed PDF must remain accessible through the native UI.
+        if(!r.card&&currentRow(r))r.invalid=true;
+      }).catch(()=>{
+        if(currentRow(r))defer(r);
+      }).finally(()=>{
+        r.running=false;
         loading--;pump();
       });
       if(loading>=2)break;
@@ -362,14 +448,17 @@
     if(modal?.id==='sent-'+r.id)modal.close();
   }
   function watchChip(chip){
-    const info=chipInfo(chip),old=sent.get(chip);
-    if(old&&old.id===info?.id){
-      if(old.card&&old.card.nextElementSibling!==chip)chip.before(old.card);
+    const id=chipId(chip),old=sent.get(chip);
+    if(old&&old.id===id){
+      if(old.card){
+        if(old.card.nextElementSibling!==chip)chip.before(old.card);
+        chip.dataset.appshotDocument='';
+      }
       return;
     }
     if(old)forget(old);
-    if(!info)return;
-    sent.set(chip,{chip,id:info.id,abort:new AbortController()});
+    if(!id)return;
+    sent.set(chip,{chip,id,tries:0,due:0,abort:new AbortController()});
     near.observe(chip);
   }
   function checkChips(node){
@@ -406,6 +495,8 @@
   function entered(){
     if(document.hidden||disposed)return;
     refresh();
+    for(const row of sent.values())if(!row.card&&!row.invalid)row.due=0;
+    pump();
     clearTimeout(navRefresh);
     navRefresh=setTimeout(refresh,180);
   }
@@ -577,7 +668,9 @@
       if(flight?.host===v.node&&!flight.landing)land(flight);
     }
     for(const [id,v] of cards)if(!keep.has(id)){
-      settle(flights.get(id));v.node.remove();cards.delete(id);
+      settle(flights.get(id));
+      if(!all.some(m=>belongs(m,id)))keepThumb(id);
+      v.node.remove();cards.delete(id);
       if(modal?.id===id)modal.close();
     }
     for(const [id] of records)if(!keep.has(id)&&id!==pending&&!all.some(m=>belongs(m,id)))records.delete(id);
@@ -587,6 +680,7 @@
   const interval=setInterval(()=>{
     if(document.hidden)return;
     if(!sentRoot?.isConnected)watchHistory();
+    if(sent.size)pump();
     if(!observed?.isConnected||document.querySelector(selector)!==observed||
        (settingsButton&&!settingsButton.isConnected)||[...cards.values()].some(v=>!v.node.isConnected))refresh();
   },1500);
@@ -735,6 +829,7 @@
     if(reservation)cancel(reservation.id);
     disposed=true;clearInterval(interval);observer.disconnect();modal?.close();
     historyObserver.disconnect();near.disconnect();
+    for(const id of handoff.keys())releaseThumb(id);
     for(const row of sent.values())forget(row);
     for(const v of cards.values())v.node.remove();
     for(const n of document.querySelectorAll('[data-appshot-paired]'))n.removeAttribute('data-appshot-paired');

@@ -13,6 +13,7 @@ The example uses a simulated editor and composer with the actual Appshot card. T
 - A window capture without selecting a rectangle or replacing the clipboard.
 - One attachment per capture. With text available, the first PDF page holds the screenshot and the following pages contain searchable text. Otherwise the attachment is an image. The model may describe a PDF even when the local card shows a thumbnail.
 - Click a card for the screenshot and extracted text. You can remove it or add more captures without losing your draft.
+- Starting with v1.5.2, sent snapshots reuse the draft thumbnail while the original loads. Reopening a chat also recovers older cards from accessible local attachments. Ordinary PDFs keep their native appearance.
 - The camera next to **+** opens settings. Change the global shortcut or enable a new conversation on the next capture after more than 60 seconds of inactivity. A nonempty draft keeps the current conversation. The default always uses the current chat.
 
 ## Setup
