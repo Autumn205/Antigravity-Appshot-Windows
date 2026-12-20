@@ -1,0 +1,7 @@
+{
+  "command": "node",
+  "args": ["main.mjs"],
+  "restart_policy": "on-failure",
+  "display_name": "应用快照",
+  "description": "使用自定义快捷键捕获前台窗口，默认左右 Ctrl 同按。只附加，不发送。"
+}

@@ -1,0 +1,6 @@
+{
+  "name": "appshot-ctrl",
+  "displayName": "应用快照",
+  "description": "图文快照，已发送的快照可点开预览。点输入框旁的相机设置快捷键和 60 秒新建对话选项。",
+  "version": "1.5.1"
+}
