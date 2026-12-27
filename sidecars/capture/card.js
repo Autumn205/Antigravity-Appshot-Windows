@@ -1,7 +1,7 @@
 (() => {
   'use strict';
   const key = Symbol.for('agy.appshot.ctrl.v1');
-  const version = '1.5.2';
+  const version = '1.5.3';
   if (window[key]?.version === version) return window[key].usable();
   window[key]?.dispose?.();
   const selector = '[data-testid="agent-input-box"]';
@@ -14,6 +14,12 @@
   css.textContent = '[data-appshot-paired]{display:none!important} agy-appshot{display:inline-flex;flex:none;position:relative;align-self:center}';
   css.textContent+=' agy-appshot[data-landing]{visibility:hidden!important;pointer-events:none!important}';
   css.textContent+=' agy-appshot-sent{display:block;flex:none;align-self:center} agy-appshot-sent + [data-appshot-document]{display:none!important}';
+  // A verified file name reserves exactly the final card size during the
+  // first local read. If decoding fails, restore the native file immediately.
+  css.textContent+=' [data-appshot-loading]{box-sizing:border-box!important;position:relative!important;width:min(208px,52vw)!important;height:158px!important;border:none!important;border-radius:11px!important;background:linear-gradient(#8080901b,#80809008 83%,transparent 84%)!important;color:transparent!important;font-size:0!important}'+
+    '[data-appshot-loading]{cursor:progress!important}[data-appshot-loading]>*{visibility:hidden!important}'+
+    '[data-appshot-loading]::after{content:"正在加载快照…";position:absolute;inset:0 0 26px;display:grid;place-items:center;font:12px "Segoe UI","Microsoft YaHei UI",sans-serif;color:light-dark(#777780,#a2a2ae);opacity:0;animation:agy-shot-wait .14s .18s forwards}'+
+    '@keyframes agy-shot-wait{to{opacity:1}}@media(prefers-reduced-motion:reduce){[data-appshot-loading]::after{animation-duration:0s}}';
   css.textContent+=' [data-appshot-settings][aria-expanded=true]{background:var(--secondary,#8882);color:var(--primary,#669df6)}';
   document.head.append(css);
   let observed, scheduled = false, reservation, modal, pending, disposed = false;
@@ -152,8 +158,9 @@
   }
   // Read only our two known streams, using byte lengths, not text delimiters.
   // Unknown or damaged PDFs stay accessible through the native attachment UI.
+  const maxFileBytes=10*1024*1024;
   function documentPreview(bytes,thumbnail,asBlob=false) {
-    if(!bytes?.length||bytes.length>10*1024*1024)return;
+    if(!bytes?.length||bytes.length>maxFileBytes)return;
     try {
       let at=0;
       function stream(marker,limit) {
@@ -189,8 +196,8 @@
   }
   const palette=':host{color-scheme:inherit;--surface:light-dark(#fff,#262629);--line:light-dark(#e1e2e4,#49494c);--ink:light-dark(#27272a,#eeeef0);--shade:light-dark(#f3f4f5,#373739);font:12px/1.45 "Segoe UI","Microsoft YaHei UI",sans-serif;color:var(--ink)} button{cursor:pointer;color:inherit;border:none;font:inherit;background:none;padding:0}button:focus-visible{outline:2px solid #59a5ff}';
   function showPreview(id,c,history) {
-    const shot=history?.shot||records.get(id);
-    if(!shot||(!history&&!same(c,context())))return;
+    const draft=records.get(id);
+    if(history ? !currentRow(history) : !draft||!same(c,context()))return;
     modal?.close();
     const el=document.createElement('agy-appshot-preview');
     const root=el.attachShadow({mode:'open'});
@@ -200,46 +207,113 @@
     const d=root.querySelector('dialog'),main=root.querySelector('main'),bar=root.querySelector('nav');
     // While typing, retain only the small moving image. Decode the full
     // resolution screenshot from the existing native file on explicit preview.
-    const image=new Image();
-    let src=shot.blob?URL.createObjectURL(shot.blob):shot.src;
-    if(shot.thumbnail){
-      const media=parts(c.ref,id)[0],data=inline(media);
-      src=(shot.pdf?documentPreview(data)?.src:imageURL(data,media?.mimeType==='image/jpeg'?'jpeg':'png'))||src;
-    }
-    image.src=src;image.alt=shot.title;image.onclick=()=>main.classList.toggle('zoom');
-    const pre=document.createElement('pre');pre.textContent=shot.text;
+    const image=new Image(),pre=document.createElement('pre');
+    const title=root.querySelector('strong'),note=root.querySelector('small');
+    const lifetime=new AbortController();
+    let objectURL,waiting,updateSource;
+    image.onclick=()=>main.classList.toggle('zoom');
     function mode(text) {
-      main.className='';main.replaceChildren(text?pre:image);
+      main.className='';main.replaceChildren(text?pre:(waiting||image));
       pic.setAttribute('aria-pressed',!text);txt.setAttribute('aria-pressed',text);
     }
     const pic=button('屏幕截图','picture',()=>mode(false));
     const txt=button('纯文本','text',()=>mode(true));
-    txt.disabled=!shot.text;
+    txt.disabled=true;
     bar.append(pic,txt);
-    root.querySelector('strong').textContent=shot.title;
-    root.querySelector('small').textContent=(shot.app||'应用快照')+(shot.width?'  ·  '+shot.width+' × '+shot.height:'')+
-      (shot.pdf?'  ·  图文 PDF（1 个附件）':'')+
-      (!shot.text?'  ·  窗口未提供可读文字':shot.partial?'  ·  仅获取到部分文字':'  ·  已附加窗口文字');
+    note.setAttribute('role','status');
+    function display(shot){
+      waiting=null;
+      title.textContent=image.alt=shot.title;
+      pre.textContent=shot.text;
+      txt.disabled=!shot.text;
+      note.textContent=(shot.app||'应用快照')+(shot.width?'  ·  '+shot.width+' × '+shot.height:'')+
+        (shot.pdf?'  ·  图文 PDF（1 个附件）':'')+
+        (!shot.text?'  ·  窗口未提供可读文字':shot.partial?'  ·  仅获取到部分文字':'  ·  已附加窗口文字');
+      mode(false);
+    }
+    function releaseImage(){
+      image.removeAttribute('src');
+      if(objectURL)URL.revokeObjectURL(objectURL);
+      objectURL=null;
+    }
     const close=()=>{
+      lifetime.abort();
       if(d.open)d.close();
-      image.removeAttribute('src');if(shot.blob)URL.revokeObjectURL(src);
+      releaseImage();
       el.remove();if(modal?.id===id)modal=null;
     };
     const exit=button('✕','close',close);exit.setAttribute('aria-label','关闭');
     root.querySelector('header').append(exit);
     const footer=root.querySelector('footer');
     if(history){
-      const original=button('打开原文件','original',()=>{close();if(history.valid())history.chip.click()});
+      // Paint the actual thumbnail synchronously. A slow file must never
+      // take over the user's screen by automatically opening a PDF viewer.
+      const {canvas,app}=history.thumb;
+      waiting=canvas.cloneNode(false);
+      waiting.style.cssText='width:100%;height:100%;object-fit:contain';
+      waiting.getContext('2d').drawImage(canvas,0,0);
+      title.textContent=appName(app);
+      mode(false);
+      const retry=button('重新加载','retry',load);
+      retry.style.color='inherit';footer.append(retry);
+      const original=button('打开原文件','original',()=>{
+        close();if(currentRow(history)&&history.chip.matches('button'))history.chip.click();
+      });
       original.style.color='inherit';footer.append(original);
-    }else footer.append(button('移除快照','remove',()=>remove(id,c)));
+      updateSource=()=>{
+        original.hidden=!history.chip.matches('button');
+        if(!retry.hidden&&waiting)void load();
+      };
+      original.hidden=!history.chip.matches('button');
+      const active=()=>!lifetime.signal.aborted&&currentRow(history);
+      async function load(){
+        retry.hidden=true;
+        note.textContent='正在加载原图和文字…';
+        const started=performance.now();
+        for(const delay of [0,180,450,800]){
+          if(delay)await sleep(delay);
+          if(!active())return;
+          const shot=await readSent(history,undefined,lifetime.signal).catch(()=>null);
+          if(!active())return;
+          if(shot?.blob){
+            objectURL=URL.createObjectURL(shot.blob);
+            image.src=objectURL;
+            try{
+              await image.decode();
+              if(active())display(shot);
+              return;
+            }catch{releaseImage();break}
+          }
+          if(performance.now()-started>1400)break;
+        }
+        if(!active())return;
+        note.textContent='暂时无法读取原文件，当前显示缩略图。';
+        retry.hidden=false;
+      }
+      void load();
+    }else{
+      let src=draft.src;
+      if(draft.thumbnail){
+        const media=parts(c.ref,id)[0],data=inline(media);
+        const blob=draft.pdf?documentPreview(data,null,true)?.blob:
+          data?.length&&new Blob([data],{type:media.mimeType});
+        if(blob)src=objectURL=URL.createObjectURL(blob);
+      }
+      image.src=src;
+      display(draft);
+      footer.append(button('移除快照','remove',()=>remove(id,c)));
+    }
     d.oncancel=ev=>{ev.preventDefault();close()};
     d.addEventListener('keydown',ev=>ev.stopPropagation());
     d.onclick=ev=>{if(ev.target===d)close()};
-    mode(false);document.body.append(el);modal={id,close};d.showModal();
+    document.body.append(el);modal={id,close,history,updateSource};d.showModal();
   }
   // The host replaces inlineData with a local artifact after sending. Resolve
   // that artifact through its own chip, without storing a second copy on disk.
-  const chipSelector='[data-testid="user-message-document-chip"]';
+  const mediaSelector='[data-testid="user-message-media-scroll"]';
+  const fileBlock='div[data-no-scroll-jump][data-tooltip-id]';
+  const chipSelector='[data-testid="user-message-document-chip"],'+fileBlock;
+  const labels=new Map();
   const sent=new Map();
   // React may clear the draft before mounting the sent chip. Bridge only
   // that transition with a small canvas, never another PDF or text copy.
@@ -262,15 +336,14 @@
     clearTimeout(handoff.get(id)?.expiry);
     handoff.delete(id);
   }
-  function keepThumb(id){
-    const thumb=draftThumb(id);
+  function keepThumb(id,thumb=draftThumb(id)){
     if(!thumb)return;
     releaseThumb(id);
     if(handoff.size>=6)releaseThumb(handoff.keys().next().value);
     thumb.expiry=setTimeout(()=>releaseThumb(id),15000);
     handoff.set(id,thumb);
   }
-  let sentRoot,loading=0,opening=0;
+  let sentRoot,loading=0;
   const near=new IntersectionObserver(entries=>{
     for(const entry of entries){
       const row=sent.get(entry.target);
@@ -281,10 +354,17 @@
     pump();
   },{rootMargin:'300px'});
   function chipId(chip){
-    if(!chip.closest('[data-testid="user-message-media-scroll"]'))return;
-    return /AS-([a-f0-9]{32})-D-/i.exec(chip.ariaLabel||'')?.[1];
+    if(!chip.closest(mediaSelector))return;
+    // Before the host has a local URI (or when its PDF viewer is off)
+    // the same mediaItem is rendered as a block with a filename span.
+    if(!chip.matches(fileBlock))return /AS-([a-f0-9]{32})-D-/i.exec(chip.ariaLabel||'')?.[1];
+    for(const item of chip.children){
+      if(item.localName!=='span')continue;
+      const match=/^AS-([a-f0-9]{32})-D-/i.exec(item.textContent);
+      if(match)return match[1];
+    }
   }
-  function chipInfo(chip){
+  function chipInfo(chip,resolve=true){
     const id=chipId(chip);
     if(!id)return;
     // The host reuses the same DOM node as it replaces optimistic media
@@ -298,35 +378,65 @@
         const match=/^AS-([0-9a-f]{32})-D-[\p{L}\p{N}._ -]{1,40}\.pdf$/iu.exec(m.description||'');
         if(match?.[1]!==id)continue;
         info.matched=true;
+        if(!resolve)return info;
         const bytes=inline(m);
         if(bytes instanceof Uint8Array&&bytes.length)return {...info,bytes};
-        if(info.url||!m.uri||typeof p.resolveUrl!=='function')continue;
+        if(!m.uri){info.pending=true;continue}
+        if(info.url||typeof p.resolveUrl!=='function')continue;
         try{
           const href=p.resolveUrl(m.uri);
+          if(!href){info.pending=true;continue}
           if(typeof href!=='string')continue;
           const url=new URL(href,location.href);
           if(url.origin===location.origin&&!url.username&&!url.password&&
             /^\/static\/artifacts\/[a-f0-9-]{36}\/\.user_uploaded\/media_[a-z0-9_-]+\.pdf$/i.test(url.pathname))info.url=url;
-        }catch{/* The resolver can become usable on a later render. */}
+        }catch{info.pending=true}
       }
     }
     return info;
   }
   function currentRow(r){
-    return !disposed&&r.chip.isConnected&&sent.get(r.chip)===r&&chipId(r.chip)===r.id;
+    return !disposed&&r.chip.isConnected&&sentRoot?.contains(r.chip)&&sent.get(r.chip)===r&&chipId(r.chip)===r.id;
   }
-  async function readSent(r,info=chipInfo(r.chip)) {
+  // Local responses may be streamed or compressed. Enforce the same
+  // decoded size bound even when Content-Length is absent or misleading.
+  async function boundedPdf(response){
+    const size=Number(response.headers.get('content-length'));
+    if(!response.ok||response.status===204||(size===0&&response.headers.has('content-length'))){
+      await response.body?.cancel();throw Error('pending');
+    }
+    if(size>maxFileBytes||!/^application\/(pdf|octet-stream)\b/i.test(response.headers.get('content-type')||'')){
+      await response.body?.cancel();return;
+    }
+    if(!response.body)throw Error('pending');
+    const reader=response.body.getReader();
+    let used=0,bytes;
+    try{
+      for(;;){
+        const {value,done}=await reader.read();
+        if(done)break;
+        const next=used+value.length;
+        if(next>maxFileBytes){await reader.cancel();return}
+        if(!bytes||next>bytes.length){
+          const grown=new Uint8Array(Math.min(maxFileBytes,Math.max(next,bytes?bytes.length*2:size||65536)));
+          if(bytes)grown.set(bytes);
+          bytes=grown;
+        }
+        bytes.set(value,used);used=next;
+      }
+    }finally{reader.releaseLock()}
+    if(!used)throw Error('pending');
+    return bytes.subarray(0,used);
+  }
+  async function readSent(r,info=chipInfo(r.chip),signal=r.abort.signal) {
     if(!info||info.id!==r.id)return;
     let {bytes,url}=info;
     if(!bytes?.length){
       if(!url)return;
       const response=await fetch(url,{redirect:'error',mode:'same-origin',cache:'no-store',
-        signal:AbortSignal.any([r.abort.signal,AbortSignal.timeout(4000)])});
-      const size=Number(response.headers.get('content-length'));
-      if(!response.ok||response.status===204||(size===0&&response.headers.has('content-length')))throw Error('pending');
-      if(size>10*1024*1024||!/^application\/(pdf|octet-stream)\b/i.test(response.headers.get('content-type')||''))return;
-      bytes=new Uint8Array(await response.arrayBuffer());
-      if(!bytes.length)throw Error('pending');
+        signal:AbortSignal.any([signal,AbortSignal.timeout(4000)])});
+      bytes=await boundedPdf(response);
+      if(!bytes)return;
     }
     if(!currentRow(r)||bytes[0]!==37||bytes[1]!==80||bytes[2]!==68||bytes[3]!==70)return;
     return documentPreview(bytes,null,true);
@@ -336,37 +446,18 @@
       explorer:'文件资源管理器',weixin:'微信',wechat:'微信',antigravity:'Antigravity',notepad:'记事本',window:'应用快照'};
     return Object.hasOwn(names,app.toLowerCase())?names[app.toLowerCase()]:app||'应用快照';
   }
-  async function viewSent(r){
-    if(!currentRow(r)||inDialog())return;
-    const job=++opening,started=performance.now();
-    try{
-      // A transferred draft thumbnail may be clickable before the original
-      // file is ready. Give the host a moment to finish the handoff.
-      let shot;
-      for(const delay of [0,180,450,800]){
-        if(delay)await sleep(delay);
-        if(job!==opening||!currentRow(r)||inDialog()||document.hidden)return;
-        shot=await readSent(r).catch(()=>null);
-        if(shot||performance.now()-started>1400)break;
-      }
-      if(!shot)throw Error('preview');
-      if(job===opening&&currentRow(r)&&!inDialog())showPreview('sent-'+r.id,null,{shot,chip:r.chip,valid:()=>currentRow(r)});
-    }catch{
-      if(job===opening&&currentRow(r)&&!inDialog())r.chip.click();
-    }
-  }
   function sentCard(r,canvas,name,icon){
     const host=document.createElement('agy-appshot-sent');
     const root=host.attachShadow({mode:'open'});
     const style=document.createElement('style');
     style.textContent=palette+
       ':host{font:13px/18px "Segoe UI","Microsoft YaHei UI",sans-serif;color:inherit}'+
-      'button{display:grid;grid-template-rows:132px auto;justify-items:center;position:relative;width:208px;max-width:52vw;border-radius:11px;outline-offset:2px}'+
-      'canvas{display:block;width:100%;height:132px;object-fit:cover;object-position:top center;border-radius:10px;mask-image:linear-gradient(#000 12%,#000d 36%,transparent 100%)}'+
+      'button{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:132px auto;justify-items:center;position:relative;width:208px;max-width:52vw;border-radius:11px;outline-offset:2px}'+
+      'canvas{display:block;width:100%;height:auto;max-height:132px;align-self:start;object-fit:cover;object-position:top center;border-radius:10px;mask-image:linear-gradient(#000 12%,#000d 36%,transparent 100%)}'+
       'img{position:absolute;top:110px;width:25px;height:25px;object-fit:contain;filter:drop-shadow(0 1px 3px #0002)}'+
       'span{display:block;max-width:100%;margin:6px 0 2px;font-weight:500;text-overflow:ellipsis;white-space:nowrap;overflow:hidden}'+
       'button:hover canvas{filter:brightness(1.09)}button:hover span{text-decoration:underline;text-underline-offset:3px}';
-    const open=button('','shot',()=>viewSent(r));
+    const open=button('','shot',()=>{if(!inDialog())showPreview('sent-'+r.id,null,r)});
     open.setAttribute('aria-label','查看 '+name+' 快照');open.title='点击查看截图和文字';
     const label=document.createElement('span');label.textContent=name;
     open.append(canvas);
@@ -377,24 +468,51 @@
     open.append(label);root.append(style,open);
     return host;
   }
+  function preventFileOpen(event){
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }
+  function stopLoading(r){
+    clearTimeout(r.placeholder);
+    r.chip.removeEventListener('click',preventFileOpen,true);
+    delete r.chip.dataset.appshotLoading;
+  }
+  function reserveSlot(r){
+    if(r.reserved||!currentRow(r))return;
+    r.reserved=true;r.chip.dataset.appshotLoading='';
+    r.chip.addEventListener('click',preventFileOpen,true);
+    r.placeholder=setTimeout(()=>stopLoading(r),2300);
+  }
   function placeSent(r,canvas,shot){
     if(!currentRow(r))return;
+    stopLoading(r);
     r.url=null;r.inline=null;
+    canvas.setAttribute('aria-hidden','true');
+    r.thumb={canvas,app:shot.app,icon:shot.icon};
     r.card=sentCard(r,canvas,appName(shot.app),shot.icon);
     near.unobserve(r.chip);
     r.chip.before(r.card);r.chip.dataset.appshotDocument='';
     releaseThumb(r.id);
   }
+  function useThumb(r){
+    const thumb=handoff.get(r.id)||draftThumb(r.id);
+    if(!thumb||!chipInfo(r.chip,false)?.matched)return false;
+    placeSent(r,thumb.canvas,thumb);
+    return true;
+  }
   async function paintSent(r,info){
     const shot=await readSent(r,info);
     if(!shot?.blob||!currentRow(r))return;
-    const k=Math.min(1,520/shot.width,520/shot.height);
+    // A 208 x 132 CSS-pixel card needs at most two samples per pixel on
+    // normal displays. Keep the existing upper bound for high-DPI screens.
+    const scale=Math.max(2,devicePixelRatio);
+    const k=Math.min(1,520/shot.width,520/shot.height,scale*Math.max(208/shot.width,132/shot.height));
     const bitmap=await createImageBitmap(shot.blob,{resizeWidth:Math.max(1,Math.round(shot.width*k)),
       resizeHeight:Math.max(1,Math.round(shot.height*k)),resizeQuality:'high'});
     try{
       if(!currentRow(r))return;
       const canvas=document.createElement('canvas');
-      canvas.width=bitmap.width;canvas.height=bitmap.height;canvas.setAttribute('aria-hidden','true');
+      canvas.width=bitmap.width;canvas.height=bitmap.height;
       canvas.getContext('2d').drawImage(bitmap,0,0);
       placeSent(r,canvas,shot);
     }finally{bitmap.close()}
@@ -412,11 +530,8 @@
     if(disposed||loading>=2)return;
     for(const r of sent.values()){
       if(!r.near||r.card||r.running||r.retry||!currentRow(r))continue;
+      if(useThumb(r))continue;
       const info=chipInfo(r.chip);
-      if(info?.matched){
-        const thumb=handoff.get(r.id)||draftThumb(r.id);
-        if(thumb){placeSent(r,thumb.canvas,thumb);continue}
-      }
       const source=info?.bytes||info?.url?.pathname;
       if(!source){
         if(r.tries<2)defer(r);
@@ -429,6 +544,7 @@
         r.inline=info.bytes?new WeakRef(info.bytes):null;
         r.tries=0;r.invalid=false;
       }
+      reserveSlot(r);
       r.running=true;loading++;
       paintSent(r,info).then(()=>{
         // A malformed PDF must remain accessible through the native UI.
@@ -436,18 +552,35 @@
       }).catch(()=>{
         if(currentRow(r))defer(r);
       }).finally(()=>{
+        // Hold the same slot across both short retries. After that the
+        // native file is usable while background recovery backs off.
+        if(sent.get(r.chip)===r&&!r.card&&!r.retry)stopLoading(r);
         r.running=false;
         loading--;pump();
       });
       if(loading>=2)break;
     }
   }
-  function forget(r){
+  function forget(r,remount=false){
     sent.delete(r.chip);near.unobserve(r.chip);r.abort.abort();clearTimeout(r.retry);
+    stopLoading(r);
+    if(remount&&r.thumb)keepThumb(r.id,r.thumb);
     r.card?.remove();delete r.chip.dataset.appshotDocument;
-    if(modal?.id==='sent-'+r.id)modal.close();
+    if(modal?.history===r)modal.close();
   }
-  function watchChip(chip){
+  function clearLabels(){
+    for(const observer of labels.values())observer.disconnect();
+    labels.clear();
+  }
+  function watchChip(chip,replaced){
+    if(disposed||!sentRoot?.contains(chip))return;
+    if(chip.matches(fileBlock)&&chip.closest(mediaSelector)&&!labels.has(chip)){
+      // React can reuse a static chip for a different item. Observe just
+      // these small file labels, not every token in a streaming response.
+      const changes=new MutationObserver(()=>watchChip(chip));
+      changes.observe(chip,{subtree:true,childList:true,characterData:true});
+      labels.set(chip,changes);
+    }
     const id=chipId(chip),old=sent.get(chip);
     if(old&&old.id===id){
       if(old.card){
@@ -456,44 +589,97 @@
       }
       return;
     }
-    if(old)forget(old);
+    if(old)forget(old,true);
     if(!id)return;
-    sent.set(chip,{chip,id,tries:0,due:0,abort:new AbortController()});
+    const reuse=replaced?.get(id);
+    if(reuse&&chipInfo(chip,false)?.matched){
+      replaced.delete(id);
+      sent.delete(reuse.chip);delete reuse.chip.dataset.appshotDocument;
+      reuse.chip=chip;sent.set(chip,reuse);
+      chip.before(reuse.card);chip.dataset.appshotDocument='';
+      if(modal?.history===reuse)modal.updateSource();
+      return;
+    }
+    const r={chip,id,tries:0,due:0,abort:new AbortController()};
+    sent.set(chip,r);
+    if(useThumb(r))return;
+    // Reserve before the first paint, without fetching off-screen files.
+    // Never suppress an ordinary file based on its name alone.
+    const info=chipInfo(chip);
+    if(info?.pending||info?.url||info?.bytes?.length>=8)reserveSlot(r);
     near.observe(chip);
   }
-  function checkChips(node){
-    if(node.matches(chipSelector))watchChip(node);
-    for(const chip of node.querySelectorAll(chipSelector))watchChip(chip);
+  function checkChips(node,replaced){
+    if(node.matches(chipSelector))watchChip(node,replaced);
+    for(const chip of node.querySelectorAll(chipSelector))watchChip(chip,replaced);
   }
   const historyObserver=new MutationObserver(changes=>{
-    let removed=false;
+    let structural=false;
+    const added=[];
     for(const change of changes){
       if(observed?.contains(change.target))continue;
       if(change.type==='attributes'){
-        if(change.target.matches(chipSelector))watchChip(change.target);
+        if(change.target.matches(chipSelector))added.push(change.target);
         continue;
       }
-      if(change.removedNodes.length)removed=true;
-      for(const node of change.addedNodes)if(node.nodeType===1&&node.localName!=='agy-appshot-sent')checkChips(node);
+      if(change.target.closest?.(mediaSelector))structural=true;
+      else for(const child of change.removedNodes){
+        if(child.nodeType===1&&(child.matches(mediaSelector)||child.querySelector(mediaSelector))){
+          structural=true;break;
+        }
+      }
+      for(const node of change.addedNodes)if(node.nodeType===1&&node.localName!=='agy-appshot-sent')added.push(node);
     }
-    if(removed)for(const r of sent.values()){
-      if(!r.chip.isConnected)forget(r);
-      else if(r.card&&!r.card.isConnected)watchChip(r.chip);
+    // Preserve the card and an open preview when a block becomes a button
+    // in one React commit. Only the same verified snapshot can adopt it.
+    const replaced=new Map();
+    if(structural){
+      for(const [chip,observer] of labels)if(!sentRoot?.contains(chip)){
+        observer.disconnect();labels.delete(chip);
+      }
+      for(const r of sent.values()){
+        if(!r.chip.isConnected||!sentRoot?.contains(r.chip)){
+          if(r.card&&!replaced.has(r.id))replaced.set(r.id,r);
+          else forget(r,true);
+        }else if(r.card&&r.card.nextElementSibling!==r.chip)watchChip(r.chip);
+      }
     }
+    for(const node of added)checkChips(node,replaced);
+    for(const r of replaced.values())forget(r,true);
   });
-  function watchHistory(){
-    const root=document.querySelector('[data-testid="conversation-view"]');
+  const viewSelector='[data-testid="conversation-view"]';
+  // A navigation may leave the previous view on screen until its successor
+  // is ready. Catch that commit before paint without watching the document
+  // during normal editing or waiting for the idle reconciliation tick.
+  let navigationTimer;
+  const navigationMount=new MutationObserver(()=>{
+    if(!sentRoot?.isConnected&&document.querySelector(viewSelector))refresh();
+  });
+  function stopNavigationWatch(){
+    clearTimeout(navigationTimer);
+    navigationMount.disconnect();
+  }
+  function expectView(){
+    stopNavigationWatch();
+    if(!document.body||!location.pathname.startsWith('/c/'))return;
+    navigationMount.observe(document.body,{childList:true,subtree:true});
+    navigationTimer=setTimeout(stopNavigationWatch,2500);
+  }
+  function watchHistory(box){
+    const root=box?.closest(viewSelector)||document.querySelector(viewSelector);
     if(sentRoot===root)return;
-    historyObserver.disconnect();
+    historyObserver.disconnect();clearLabels();
     for(const r of sent.values())forget(r);
     sentRoot=root;
     if(!root)return;
-    historyObserver.observe(root,{childList:true,subtree:true,attributes:true,attributeFilter:['aria-label']});
+    stopNavigationWatch();
+    historyObserver.observe(root,{childList:true,subtree:true,attributes:true,attributeFilter:['aria-label','data-tooltip-id']});
     checkChips(root);
   }
   let navRefresh;
-  function entered(){
+  function entered(event){
     if(document.hidden||disposed)return;
+    if(event.type==='currententrychange'||!sentRoot?.isConnected)expectView();
     refresh();
     for(const row of sent.values())if(!row.card&&!row.invalid)row.due=0;
     pump();
@@ -621,8 +807,8 @@
   }
   function render() {
     if(disposed)return;
-    watchHistory();
     const c=context(),b=c?.b;
+    watchHistory(b);
     if(b!==observed) {
       observer.disconnect();observed=b;
       if(b)observer.observe(b,{subtree:true,childList:true});
@@ -679,7 +865,7 @@
   }
   const interval=setInterval(()=>{
     if(document.hidden)return;
-    if(!sentRoot?.isConnected)watchHistory();
+    if(!sentRoot?.isConnected)watchHistory(observed?.isConnected?observed:null);
     if(sent.size)pump();
     if(!observed?.isConnected||document.querySelector(selector)!==observed||
        (settingsButton&&!settingsButton.isConnected)||[...cards.values()].some(v=>!v.node.isConnected))refresh();
@@ -820,6 +1006,7 @@
   function dispose(){
     settleAll();
     track(false);
+    stopNavigationWatch();
     clearTimeout(navRefresh);
     document.removeEventListener('visibilitychange',entered);
     window.navigation?.removeEventListener('currententrychange',entered);
@@ -828,7 +1015,7 @@
     document.removeEventListener('visibilitychange',settleAll);
     if(reservation)cancel(reservation.id);
     disposed=true;clearInterval(interval);observer.disconnect();modal?.close();
-    historyObserver.disconnect();near.disconnect();
+    historyObserver.disconnect();near.disconnect();clearLabels();
     for(const id of handoff.keys())releaseThumb(id);
     for(const row of sent.values())forget(row);
     for(const v of cards.values())v.node.remove();
@@ -841,5 +1028,6 @@
     return same(c,cards.get(id)?.context)&&!modal&&parts(c.ref,id).length?c.e:null;
   }
   window[key]={version,usable:()=>!!context(),setShortcut,begin,prepare,preview,attach,cancel,editorFor,dispose};
+  if(!document.querySelector(viewSelector))expectView();
   refresh();return !!context();
 })()

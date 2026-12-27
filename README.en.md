@@ -13,12 +13,12 @@ The example uses a simulated editor and composer with the actual Appshot card. T
 - A window capture without selecting a rectangle or replacing the clipboard.
 - One attachment per capture. With text available, the first PDF page holds the screenshot and the following pages contain searchable text. Otherwise the attachment is an image. The model may describe a PDF even when the local card shows a thumbnail.
 - Click a card for the screenshot and extracted text. You can remove it or add more captures without losing your draft.
-- Starting with v1.5.2, sent snapshots reuse the draft thumbnail while the original loads. Reopening a chat also recovers older cards from accessible local attachments. Ordinary PDFs keep their native appearance.
+- Sent snapshots keep a thumbnail while the original loads. As of v1.5.3 both static and clickable file blocks are supported. If an original is slow or unavailable, use **重新加载** (retry). The plugin only opens the PDF viewer when you explicitly choose **打开原文件** (open original). Ordinary PDFs keep their native appearance.
 - The camera next to **+** opens settings. Change the global shortcut or enable a new conversation on the next capture after more than 60 seconds of inactivity. A nonempty draft keeps the current conversation. The default always uses the current chat.
 
 ## Setup
 
-Tested on Windows 11 x64 with Antigravity desktop 2.42.0, Windows PowerShell 5.1, .NET Framework 4.8, Node.js 24 and Python 3.12. Requires Node.js 22 or later and a Chinese system font such as Microsoft YaHei or SimSun. This independent project uses desktop internals that may change with updates.
+Tested on Windows 11 x64 with Antigravity desktop 2.42.0, Windows PowerShell 5.1, .NET Framework 4.8, Node.js 24 and Python 3.12. Installation, connection, the camera button and local attachment access were also checked on desktop 2.43.1. Card regression tests use isolated conversations. Requires Node.js 22 or later and a Chinese system font such as Microsoft YaHei or SimSun. This independent project uses desktop internals that may change with updates.
 
 1. Open [Antigravity desktop](https://antigravity.google/) at least once. Install [Node.js](https://nodejs.org/en/download) and [Python 3.12](https://www.python.org/downloads/windows/) if needed.
 2. Download `Antigravity-Appshot-Windows-<version>.zip` from [Releases](https://github.com/Autumn205/Antigravity-Appshot-Windows/releases/latest). Extract it to a writable local directory. In Command Prompt, open that directory and prepare the PDF runtime. You can skip these commands if a compatible interpreter with the required libraries is already available.

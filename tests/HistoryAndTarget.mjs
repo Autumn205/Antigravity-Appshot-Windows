@@ -129,6 +129,13 @@ try{
     const s=slow.__reactFiber$fixture.return.memoizedProps;
     const path=s.resolveUrl().replace('media_test','media_slow');
     s.resolveUrl=()=>path;
+    t.badgeFrames=0;
+    function checkFrame(){
+      if(!slow.isConnected||getComputedStyle(slow).display==='none')return;
+      if(!slow.hasAttribute('data-appshot-loading'))t.badgeFrames++;
+      requestAnimationFrame(checkFrame);
+    }
+    requestAnimationFrame(checkFrame);
     const abandoned=t.chip('4'.repeat(32),'file');
     abandoned.__reactFiber$fixture.return.memoizedProps.resolveUrl=()=>null;
     t.abandoned=abandoned;
@@ -145,6 +152,7 @@ try{
     getComputedStyle(node).display==='none'&&node.previousElementSibling?.localName==='agy-appshot-sent'
   ),null,{timeout:5200});
   assert.equal(transient,3);
+  assert.equal(await page.evaluate(()=>t.badgeFrames),0,'red PDF appeared during a transient missing file');
   assert.equal(requests.length,7);
   await page.evaluate(()=>{t.late.previousElementSibling.remove()});
   await page.waitForFunction(()=>t.late.previousElementSibling?.localName==='agy-appshot-sent');

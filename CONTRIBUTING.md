@@ -35,13 +35,15 @@ $env:APPSHOT_PYTHON = "$env:LOCALAPPDATA\Antigravity-Appshot-Python\Scripts\pyth
 npm install --no-save --package-lock=false playwright
 node .\tests\QuickReturn.mjs
 node .\tests\HistoryAndTarget.mjs
+node .\tests\SentCards.mjs
 node .\tests\Panel.mjs
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Install.ps1
 ```
 
 - `VerifySnapshot.py` 检查图片像素、中文、文字分页、附件内容恢复和体积超限处理。
 - `QuickReturn.mjs` 检查输入焦点、落位动画、连续打字、输入法、发送保护和中途取消。
-- `HistoryAndTarget.mjs` 检查历史卡片、普通附件、60 秒边界、草稿保护和对话变化。
+- `HistoryAndTarget.mjs` 检查历史卡片、连续两次读取失败后恢复时的逐帧显示、普通附件、60 秒边界、草稿保护和对话变化。
+- `SentCards.mjs` 覆盖两种历史附件样式、对话延迟显示、宽图布局、点击预览、手动重试、快速关闭、批量重建、流式文件体积限制及原生文件回退。它使用合成图片并拦截外部请求。
 - `Panel.mjs` 检查相机面板定位、快捷键录制、关闭和保存。设置 `APPSHOT_UI_CHECK=1` 可将测试界面保存到 `dist/build`。
 - `Install.ps1` 使用 `dist/build` 下的临时用户目录，安装、更新、校验副本再卸载。需要真实、有效的 Google 桌面程序签名以及装有 pypdf 的 Python 环境。若反重力安装在自定义位置，可追加 `-AntigravityPath 'D:\Apps\Antigravity\Antigravity.exe'`。脚本不会启动反重力。
 
